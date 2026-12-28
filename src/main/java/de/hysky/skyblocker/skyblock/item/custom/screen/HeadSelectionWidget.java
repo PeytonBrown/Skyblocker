@@ -10,6 +10,7 @@ import java.util.function.Predicate;
 
 import org.jspecify.annotations.Nullable;
 
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.AbstractWidget;
 import net.minecraft.client.gui.components.Tooltip;
@@ -37,6 +38,7 @@ public class HeadSelectionWidget extends SearchableGridWidget {
 	private final List<HeadButton> allButtons = new ArrayList<>();
 	private final HeadButton noneButton;
 
+	private List<HeadButton> filteredButtons = List.of();
 	private @Nullable ItemStack currentItem;
 	/**
 	 * Null if a custom (animated or not) head wasn't selected.
@@ -98,6 +100,7 @@ public class HeadSelectionWidget extends SearchableGridWidget {
 			switch (this.selectedButton) {
 				case AnimatedHeadButton button -> {
 					config.general.customAnimatedHelmetTextures.put(uuid, button.id);
+					CustomAnimatedHelmetTextures.preload(button.id);
 					config.general.customHelmetTextures.remove(uuid);
 				}
 				case HeadButton button when button == noneButton || button.texture == null -> {
@@ -125,13 +128,25 @@ public class HeadSelectionWidget extends SearchableGridWidget {
 		setScrollAmount(0);
 		updateButtons();
 		String s = search.toLowerCase(Locale.ENGLISH);
-		return allButtons.stream().filter(b -> b == noneButton || b.name.toLowerCase(Locale.ENGLISH).contains(s)).toList();
+		filteredButtons = allButtons.stream().filter(b -> b == noneButton || b.name.toLowerCase(Locale.ENGLISH).contains(s)).toList();
+		return filteredButtons;
 	}
 
 	@Override
 	protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
 		graphics.blitSprite(RenderPipelines.GUI_TEXTURED, INNER_SPACE_TEXTURE, getX() - 2, getY() - 2, getWidth() + 4, getHeight() + 4);
 		super.extractWidgetRenderState(graphics, mouseX, mouseY, a);
+
+		// Load the heads up to one page above and below ahead of time so that they are ready when scrolled into view
+		int top = getY() - getHeight();
+		int bottom = getBottom() + getHeight();
+		for (HeadButton button : this.filteredButtons) {
+			if (button.getY() >= bottom) break;
+			if (!button.preloaded && button.getBottom() >= top) {
+				button.preloaded = true;
+				button.preload();
+			}
+		}
 	}
 
 	public void setCurrentItem(ItemStack item) {
@@ -179,6 +194,7 @@ public class HeadSelectionWidget extends SearchableGridWidget {
 		private final ItemStack head;
 		private final Consumer<HeadButton> onPress;
 		private boolean selected = false;
+		private boolean preloaded = false;
 
 		private HeadButton(String name, Consumer<HeadButton> onPress) {
 			this(name, null, Ico.BARRIER.getStackOrThrow(), onPress);
@@ -203,9 +219,22 @@ public class HeadSelectionWidget extends SearchableGridWidget {
 			return this.head;
 		}
 
+		protected void preload() {
+			ResolvableProfile profile = this.head.get(DataComponents.PROFILE);
+			if (profile != null) Minecraft.getInstance().playerSkinRenderCache().lookup(profile);
+		}
+
 		@Override
 		protected void extractWidgetRenderState(GuiGraphicsExtractor graphics, int mouseX, int mouseY, float a) {
-			graphics.item(this.getHead(), getX() + 2, getY() + 2);
+			ItemStack head = this.getHead();
+			ResolvableProfile profile = head.get(DataComponents.PROFILE);
+
+			// Show a placeholder while the skin is loading, otherwise the default player skin would flash
+			if (profile == null || Minecraft.getInstance().playerSkinRenderCache().lookup(profile).isDone()) {
+				graphics.item(head, getX() + 2, getY() + 2);
+			} else {
+				graphics.fill(getX() + 4, getY() + 4, getX() + 16, getY() + 16, 0x20FFFFFF);
+			}
 			if (this.selected) {
 				graphics.fill(getX(), getY(), getX() + getWidth(), getY() + getHeight(), 0x3000FF00);
 			}
@@ -247,6 +276,11 @@ public class HeadSelectionWidget extends SearchableGridWidget {
 			}
 
 			return Ico.BARRIER.getStackOrThrow();
+		}
+
+		@Override
+		protected void preload() {
+			CustomAnimatedHelmetTextures.preloadFirstFrame(this.id);
 		}
 	}
 }

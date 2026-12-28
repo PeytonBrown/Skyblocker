@@ -1,9 +1,12 @@
 package de.hysky.skyblocker.skyblock.item.custom;
 
 import java.io.InputStream;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
+import java.util.Optional;
+import java.util.SequencedSet;
 import java.util.Set;
 import java.util.UUID;
 import java.util.function.Function;
@@ -26,21 +29,52 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.world.item.component.ResolvableProfile;
 
 import de.hysky.skyblocker.annotations.Init;
+import de.hysky.skyblocker.config.SkyblockerConfigManager;
 import de.hysky.skyblocker.utils.EnumUtils;
 import de.hysky.skyblocker.utils.ItemUtils;
 import de.hysky.skyblocker.utils.NEURepoManager;
+import de.hysky.skyblocker.utils.Utils;
 
 public class CustomAnimatedHelmetTextures {
 	private static final Logger LOGGER = LogUtils.getLogger();
 	private static final Minecraft CLIENT = Minecraft.getInstance();
 	private static final Object2ObjectOpenHashMap<String, AnimatedHead> ANIMATED_HEADS = new Object2ObjectOpenHashMap<>();
 	private static final Object2ObjectOpenHashMap<AnimatedHead, AnimatedHeadStateTracker> STATE_TRACKERS = new Object2ObjectOpenHashMap<>();
+	private static final SequencedSet<ResolvableProfile> PRELOAD_QUEUE = new LinkedHashSet<>();
+	private static final int PRELOAD_INTERVAL = 2;
 	private static int ticks = 0;
 
 	@Init
 	public static void init() {
 		NEURepoManager.runAsyncAfterLoad(CustomAnimatedHelmetTextures::loadAnimatedHeads);
-		ClientTickEvents.END_CLIENT_TICK.register(_ -> ticks++);
+		ClientTickEvents.END_CLIENT_TICK.register(_ -> tick());
+	}
+
+	private static void tick() {
+		ticks++;
+
+		// Only preload on Skyblock since SkinTextureDownloaderMixin decides whether to keep a skin's transparency when it is loaded
+		if (!PRELOAD_QUEUE.isEmpty() && ticks % PRELOAD_INTERVAL == 0 && Utils.isOnSkyblock()) {
+			while (!PRELOAD_QUEUE.isEmpty()) {
+				if (!CLIENT.playerSkinRenderCache().lookup(PRELOAD_QUEUE.removeFirst()).isDone()) break;
+			}
+		}
+	}
+
+	/**
+	 * Queues all frames of the animated head to be gradually loaded ahead of time.
+	 */
+	public static void preload(String id) {
+		AnimatedHead head = ANIMATED_HEADS.get(id);
+		if (head != null) PRELOAD_QUEUE.addAll(head.frames());
+	}
+
+	/**
+	 * Loads only the first frame of the animated head so that there is something to show once it becomes visible.
+	 */
+	public static void preloadFirstFrame(String id) {
+		AnimatedHead head = ANIMATED_HEADS.get(id);
+		if (head != null) CLIENT.playerSkinRenderCache().lookup(head.frames().getFirst());
 	}
 
 	private static void loadAnimatedHeads() {
@@ -53,6 +87,8 @@ public class CustomAnimatedHelmetTextures {
 				ANIMATED_HEADS.clear();
 				ANIMATED_HEADS.putAll(animatedHeads);
 				STATE_TRACKERS.clear();
+				PRELOAD_QUEUE.clear();
+				SkyblockerConfigManager.get().general.customAnimatedHelmetTextures.values().forEach(CustomAnimatedHelmetTextures::preload);
 			});
 		} catch (Exception e) {
 			LOGGER.error("[Skyblocker Custom Animated Helmet Textures] Failed to load animated heads file.", e);
@@ -145,13 +181,20 @@ public class CustomAnimatedHelmetTextures {
 
 		/**
 		 * Advances the state to what it would be at the number {@code ticks}.
+		 *
+		 * <p>If the skin for that frame isn't loaded (still downloading, or the download failed) then the previous frame is kept,
+		 * otherwise the default player skin would flash in its place.
 		 */
 		private void advanceTo(int ticks) {
 			int advancedIndex = ticks / this.head.tickThreshold();
 
 			// The cycle method conveniently handles looping for us so we don't need to cap the index or anything,
 			// it can just infinitely increase.
-			this.currentFrame = EnumUtils.cycle(this.head.frames(), advancedIndex);
+			ResolvableProfile nextFrame = EnumUtils.cycle(this.head.frames(), advancedIndex);
+
+			if (nextFrame != this.currentFrame && CLIENT.playerSkinRenderCache().lookup(nextFrame).getNow(Optional.empty()).isPresent()) {
+				this.currentFrame = nextFrame;
+			}
 		}
 
 		private ResolvableProfile getCurrentFrame() {

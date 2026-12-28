@@ -48,6 +48,7 @@
 		"MutableComponentMixin",
 		"OptionsMixin",
 		"PingDebugMonitorMixin",
+		"PlayerSkinRenderCacheLoaderMixin",
 		"PlayerTabOverlayMixin",
 		"QuickNavMixin",
 		"QuickNavScreenMixin",
